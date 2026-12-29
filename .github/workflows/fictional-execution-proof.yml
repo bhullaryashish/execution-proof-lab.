@@ -1,0 +1,208 @@
+name: Fictional execution proof
+on:
+  workflow_dispatch:
+    inputs:
+      nonce:
+        description: Fixed fictional challenge
+        required: true
+        type: string
+permissions: {}
+jobs:
+  admit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      contents: write
+    outputs:
+      consumed_commit: ${{ steps.admit.outputs.consumed_commit }}
+    steps:
+      - id: admit
+        shell: bash
+        env:
+          ADMISSION_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, re, pathlib, datetime
+          def require(ok, reason):
+              if not ok: raise SystemExit(reason)
+          fixed = "{\"qid\":\"FIC-001\",\"nonce\":\"339c25a15407041d96790a1d331fdb04\",\"a\":17,\"b\":19,\"c\":3}\n".encode("ascii")
+          digest = hashlib.sha256(fixed).hexdigest()
+          require(digest == "27e5dddb0113bf0cd1ef081f48318a0021dabb5b783b19d992e3f7c519797c8e", "fixture hash mismatch")
+          f = json.loads(fixed)
+          nonce = f["nonce"]
+          repo = "bhullaryashish/execution-proof-lab."
+          rid = "1516629978"
+          ref = "refs/heads/main"
+          tag = "refs/tags/consumed-" + nonce
+          sha = os.environ["GITHUB_SHA"]
+          run = os.environ["GITHUB_RUN_ID"]
+          e = json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+          require(os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch" and os.environ["GITHUB_REPOSITORY"] == repo and os.environ["GITHUB_REPOSITORY_ID"] == rid and os.environ["GITHUB_REF"] == ref and os.environ["GITHUB_RUN_ATTEMPT"] == "1", "execution context rejected")
+          require(re.fullmatch(r"[0-9a-f]{40}",sha) and re.fullmatch(r"[1-9][0-9]*",run), "identity format rejected")
+          require(e.get("inputs") == {"nonce": nonce} and e.get("repository",{}).get("id") == int(rid), "challenge rejected")
+          def output(key,val):
+              with open(os.environ["GITHUB_OUTPUT"],"a",encoding="ascii") as out: out.write(key+"="+str(val)+"\n")
+          import urllib.request
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl): return None
+          opener=urllib.request.build_opener(NoRedirect)
+          base="https://api.github.com/repos/"+repo+"/git/"
+          def api(method, path, body, expected):
+              req=urllib.request.Request(base+path, data=None if body is None else json.dumps(body).encode("ascii"),method=method,headers={"Authorization":"Bearer "+os.environ["ADMISSION_TOKEN"],"Accept":"application/vnd.github+json","Content-Type":"application/json","X-GitHub-Api-Version":"2022-11-28","User-Agent":"fictional-proof"})
+              with opener.open(req,timeout=15) as r:
+                  require(r.status == expected,"unexpected response")
+                  return json.loads(r.read(65536))
+          def verify(x):
+              require(x.get("ref")==tag and x.get("object",{}).get("type")=="commit" and x["object"].get("sha")==sha,"consumed reference mismatch")
+          verify(api("POST","refs",{"ref":tag,"sha":sha},201))
+          verify(api("GET","ref/tags/consumed-"+nonce,None,200))
+          output("consumed_commit",sha)
+          PY
+  compute:
+    needs: admit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
+      receipt_sha256: ${{ steps.compute.outputs.receipt_sha256 }}
+    steps:
+      - id: compute
+        shell: bash
+        env:
+          CONSUMED_COMMIT: ${{ needs.admit.outputs.consumed_commit }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, re, pathlib, datetime
+          def require(ok, reason):
+              if not ok: raise SystemExit(reason)
+          fixed = "{\"qid\":\"FIC-001\",\"nonce\":\"339c25a15407041d96790a1d331fdb04\",\"a\":17,\"b\":19,\"c\":3}\n".encode("ascii")
+          digest = hashlib.sha256(fixed).hexdigest()
+          require(digest == "27e5dddb0113bf0cd1ef081f48318a0021dabb5b783b19d992e3f7c519797c8e", "fixture hash mismatch")
+          f = json.loads(fixed)
+          nonce = f["nonce"]
+          repo = "bhullaryashish/execution-proof-lab."
+          rid = "1516629978"
+          ref = "refs/heads/main"
+          tag = "refs/tags/consumed-" + nonce
+          sha = os.environ["GITHUB_SHA"]
+          run = os.environ["GITHUB_RUN_ID"]
+          e = json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+          require(os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch" and os.environ["GITHUB_REPOSITORY"] == repo and os.environ["GITHUB_REPOSITORY_ID"] == rid and os.environ["GITHUB_REF"] == ref and os.environ["GITHUB_RUN_ATTEMPT"] == "1", "execution context rejected")
+          require(re.fullmatch(r"[0-9a-f]{40}",sha) and re.fullmatch(r"[1-9][0-9]*",run), "identity format rejected")
+          require(e.get("inputs") == {"nonce": nonce} and e.get("repository",{}).get("id") == int(rid), "challenge rejected")
+          def output(key,val):
+              with open(os.environ["GITHUB_OUTPUT"],"a",encoding="ascii") as out: out.write(key+"="+str(val)+"\n")
+          expected={"schema":"fictional-receipt-v1","qid":f["qid"],"nonce":nonce,"input_sha256":digest,"repository_id":int(rid),"commit_sha":sha,"source_ref":ref,"consumed_ref":tag,"consumed_commit":sha,"run_id":int(run),"run_attempt":1,"result_integer":f["a"]*f["b"]+f["c"],"status":"PASS"}
+          require(os.environ["CONSUMED_COMMIT"]==sha,"admission mismatch")
+          expected["completed_utc"]=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          p=pathlib.Path("receipt.json")
+          with p.open("xb") as out: out.write((json.dumps(expected,sort_keys=True,separators=(",",":"))+"\n").encode("ascii"))
+          output("receipt_sha256",hashlib.sha256(p.read_bytes()).hexdigest())
+          PY
+      - id: upload
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: fictional-receipt
+          path: receipt.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: false
+          include-hidden-files: false
+  sign:
+    needs: [admit, compute]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - id: guard
+        shell: bash
+        env:
+          ARTIFACT_ID: ${{ needs.compute.outputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ needs.compute.outputs.artifact_digest }}
+          RECEIPT_SHA256: ${{ needs.compute.outputs.receipt_sha256 }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, urllib.request, datetime
+          def require(ok, reason):
+              if not ok: raise SystemExit(reason)
+          aid = os.environ["ARTIFACT_ID"]
+          zip_sha = os.environ["ARTIFACT_DIGEST"]
+          require(len(aid)<=16 and re.fullmatch(r"[1-9][0-9]*",aid) and int(aid)<=9007199254740991,"artifact ID rejected")
+          require(re.fullmatch(r"[0-9a-f]{64}",zip_sha),"archive digest rejected")
+          require(re.fullmatch(r"[0-9a-f]{64}",os.environ["RECEIPT_SHA256"]),"inner digest rejected")
+          require(os.environ["GITHUB_REPOSITORY_ID"]=="1516629978" and os.environ["GITHUB_REPOSITORY"]=="bhullaryashish/execution-proof-lab." and os.environ["GITHUB_REF"]=="refs/heads/main" and os.environ["GITHUB_RUN_ATTEMPT"]=="1" and os.environ["GITHUB_EVENT_NAME"]=="workflow_dispatch","artifact context rejected")
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl): return None
+          url="https://api.github.com/repos/bhullaryashish/execution-proof-lab./actions/artifacts/"+aid
+          req=urllib.request.Request(url, headers={"Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","User-Agent":"fictional-proof"})
+          with urllib.request.build_opener(NoRedirect).open(req,timeout=15) as r:
+              require(r.status==200,"artifact metadata unavailable")
+              artifact=json.loads(r.read(65536))
+          w=artifact.get("workflow_run",{})
+          require(type(artifact.get("id")) is int and artifact["id"]==int(aid) and artifact.get("name")=="fictional-receipt" and artifact.get("expired") is False,"artifact identity rejected")
+          require(artifact.get("digest")=="sha256:"+zip_sha,"provider archive digest mismatch")
+          require(type(artifact.get("size_in_bytes")) is int and 0<artifact["size_in_bytes"]<=8192,"archive size rejected")
+          require(w.get("id")==int(os.environ["GITHUB_RUN_ID"]) and w.get("repository_id")==1516629978 and w.get("head_repository_id")==1516629978 and w.get("head_branch")=="main" and w.get("head_sha")==os.environ["GITHUB_SHA"],"artifact run mismatch")
+          expires=datetime.datetime.strptime(artifact["expires_at"],"%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+          require(expires>datetime.datetime.now(datetime.timezone.utc),"artifact expired")
+          with open(os.environ["GITHUB_OUTPUT"],"a",encoding="ascii") as out: out.write("artifact_id="+aid+"\n")
+          PY
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ steps.guard.outputs.artifact_id }}
+          path: incoming
+          digest-mismatch: error
+          skip-decompress: false
+      - shell: bash
+        env:
+          CONSUMED_COMMIT: ${{ needs.admit.outputs.consumed_commit }}
+          RECEIPT_SHA256: ${{ needs.compute.outputs.receipt_sha256 }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, re, pathlib, datetime
+          def require(ok, reason):
+              if not ok: raise SystemExit(reason)
+          fixed = "{\"qid\":\"FIC-001\",\"nonce\":\"339c25a15407041d96790a1d331fdb04\",\"a\":17,\"b\":19,\"c\":3}\n".encode("ascii")
+          digest = hashlib.sha256(fixed).hexdigest()
+          require(digest == "27e5dddb0113bf0cd1ef081f48318a0021dabb5b783b19d992e3f7c519797c8e", "fixture hash mismatch")
+          f = json.loads(fixed)
+          nonce = f["nonce"]
+          repo = "bhullaryashish/execution-proof-lab."
+          rid = "1516629978"
+          ref = "refs/heads/main"
+          tag = "refs/tags/consumed-" + nonce
+          sha = os.environ["GITHUB_SHA"]
+          run = os.environ["GITHUB_RUN_ID"]
+          e = json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+          require(os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch" and os.environ["GITHUB_REPOSITORY"] == repo and os.environ["GITHUB_REPOSITORY_ID"] == rid and os.environ["GITHUB_REF"] == ref and os.environ["GITHUB_RUN_ATTEMPT"] == "1", "execution context rejected")
+          require(re.fullmatch(r"[0-9a-f]{40}",sha) and re.fullmatch(r"[1-9][0-9]*",run), "identity format rejected")
+          require(e.get("inputs") == {"nonce": nonce} and e.get("repository",{}).get("id") == int(rid), "challenge rejected")
+          def output(key,val):
+              with open(os.environ["GITHUB_OUTPUT"],"a",encoding="ascii") as out: out.write(key+"="+str(val)+"\n")
+          expected={"schema":"fictional-receipt-v1","qid":f["qid"],"nonce":nonce,"input_sha256":digest,"repository_id":int(rid),"commit_sha":sha,"source_ref":ref,"consumed_ref":tag,"consumed_commit":sha,"run_id":int(run),"run_attempt":1,"result_integer":f["a"]*f["b"]+f["c"],"status":"PASS"}
+          require(os.environ["CONSUMED_COMMIT"]==sha,"admission mismatch")
+          p=pathlib.Path("incoming/receipt.json")
+          require(p.is_file() and not p.is_symlink() and p.stat().st_size <= 2048 and list(p.parent.iterdir())==[p],"receipt filesystem rejected")
+          b=p.read_bytes()
+          require(hashlib.sha256(b).hexdigest()==os.environ["RECEIPT_SHA256"],"inner receipt digest mismatch")
+          r=json.loads(b)
+          require(isinstance(r,dict) and set(r)==set(expected)|{"completed_utc"},"receipt schema mismatch")
+          for k,v in expected.items(): require(type(r[k]) is type(v) and r[k]==v,"receipt field mismatch: "+k)
+          require(type(r["completed_utc"]) is str and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z",r["completed_utc"]) is not None,"timestamp syntax rejected")
+          completed=datetime.datetime.strptime(r["completed_utc"],"%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+          age=datetime.datetime.now(datetime.timezone.utc)-completed
+          require(datetime.timedelta(0)<=age<=datetime.timedelta(minutes=15),"receipt time outside sign window")
+          require(b==(json.dumps(r,sort_keys=True,separators=(",",":"))+"\n").encode("ascii"),"receipt not canonical")
+          PY
+      - id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: incoming/receipt.json
+          push-to-registry: false
+          show-summary: true
